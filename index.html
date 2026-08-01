@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Video & Timestamp Controller - Advanced</title>
+    <style>
+        /* CSS: Basic Layout Setup */
+        body { 
+            font-family: Arial, sans-serif; 
+            padding: 20px; 
+            background-color: #f4f4f9;
+            margin: 0;
+        }
+
+        /* 1. Top Controls Section */
+        .top-controls {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            background: white;
+            padding: 15px;
+            border-radius: 8px;
+            box-shadow: 0px 2px 5px rgba(0,0,0,0.1);
+            margin-bottom: 20px;
+            flex-wrap: wrap; 
+        }
+        
+        .top-controls textarea {
+            flex: 2; 
+            height: 35px; 
+            padding: 8px;
+            resize: none;
+            min-width: 300px;
+            font-family: Arial, sans-serif;
+        }
+        button {
+            padding: 10px 15px;
+            background-color: #007bff;
+            color: white;
+            border: none;
+            cursor: pointer;
+            border-radius: 4px;
+            font-weight: bold;
+        }
+        button:hover {
+            background-color: #0056b3;
+        }
+        .edit-btn { background-color: #28a745; }
+        .edit-btn:hover { background-color: #218838; }
+        
+        .copy-btn { background-color: #6c757d; }
+        .copy-btn:hover { background-color: #5a6268; }
+
+        /* 2. SPLIT SCREEN WORKSPACE */
+        .main-workspace {
+            display: flex; 
+            gap: 20px; 
+            align-items: flex-start; 
+        }
+
+        /* Left Side: Sticky Video Player */
+        .video-column {
+            flex: 0 0 65%; 
+            background: black;
+            border-radius: 8px;
+            overflow: hidden;
+            box-shadow: 0px 5px 15px rgba(0,0,0,0.2);
+        }
+        .frozen {
+            position: sticky;
+            top: 20px; 
+            z-index: 1000;
+        }
+
+        /* Right Side: VS Code Style Scrollable Text */
+        .text-column {
+            flex: 0 0 calc(35% - 20px); 
+        }
+        .output-box { 
+            border: 1px solid #ccc; 
+            padding: 15px; 
+            background: #fff;
+            white-space: pre-wrap; /* Exact newlines rakhega */
+            min-height: 600px; 
+            font-family: 'Consolas', 'Courier New', monospace; /* VS Code jaisa font */
+            font-size: 13.5px; 
+            line-height: 1.4;
+            border-radius: 8px;
+            box-shadow: 0px 2px 5px rgba(0,0,0,0.05);
+            color: #333;
+        }
+
+        /* 3. Clickable Block Logic */
+        .clickable-block {
+            cursor: pointer;
+            border-radius: 3px;
+            display: block; /* Taki empty space bhi clickable ho */
+        }
+        .clickable-block:hover {
+            background-color: #e6f2ff; /* Halka blue hover effect */
+        }
+        .timestamp-link { 
+            color: #0066cc; 
+            font-weight: bold; 
+        }
+
+        /* 4. Edit Modal */
+        .modal-overlay {
+            display: none; 
+            position: fixed; 
+            z-index: 2000; 
+            left: 0; top: 0; 
+            width: 100%; height: 100%; 
+            background-color: rgba(0,0,0,0.6);
+        }
+        .modal-content {
+            background-color: white; 
+            margin: 5% auto; 
+            padding: 20px; 
+            width: 70%; 
+            height: 70%;
+            border-radius: 8px;
+            display: flex;
+            flex-direction: column;
+        }
+        .modal-content textarea { 
+            flex-grow: 1; 
+            margin: 10px 0; 
+            padding: 10px; 
+            font-size: 16px;
+            font-family: 'Consolas', 'Courier New', monospace;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Top Controls -->
+    <div class="top-controls">
+        <textarea id="inputText" placeholder="Paste data here (First line MUST be YouTube link)..." oninput="processText()"></textarea>
+        
+        <button onclick="processText()">Make Clickable</button>
+        <button class="edit-btn" onclick="openEditWindow()">Edit Output</button>
+        <button class="copy-btn" onclick="copyToClipboard()">Copy Output</button>
+    </div>
+
+    <!-- MAIN WORKSPACE -->
+    <div class="main-workspace">
+        
+        <!-- Left Column: Video Player -->
+        <div id="videoContainer" class="video-column frozen">
+            <div id="player"></div> 
+        </div>
+
+        <!-- Right Column: Clickable Text -->
+        <div class="text-column">
+            <div id="outputArea" class="output-box">Ctrl+V se yahan data paste karein. Pehli line mein link hona chahiye...</div>
+        </div>
+
+    </div>
+
+    <!-- Edit Modal Overlay -->
+    <div id="editModal" class="modal-overlay">
+        <div class="modal-content">
+            <h3>Edit Your Text</h3>
+            <textarea id="modalTextArea"></textarea>
+            <div>
+                <button class="edit-btn" onclick="saveEdit()">Save & Close</button>
+                <button onclick="closeEditWindow()" style="background-color: #dc3545;">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- YouTube API Logic -->
+    <script src="https://www.youtube.com/iframe_api"></script>
+
+    <script>
+        let player;
+        let isApiReady = false;
+        let stopTimer = null; 
+
+        function onYouTubeIframeAPIReady() {
+            isApiReady = true; 
+        }
+
+        function extractVideoID(url) {
+            let regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|\&v=)([^#\&\?]*).*/;
+            let match = url.match(regExp);
+            if (match && match[2].length === 11) {
+                return match[2];
+            }
+            return null;
+        }
+
+        function timeToSeconds(timeString) {
+            if (!timeString) return null;
+            let parts = timeString.split(':').map(p => parseInt(p, 10));
+            if (parts.length === 2) {
+                return (parts[0] * 60) + parts[1];
+            } else if (parts.length === 3) {
+                return (parts[0] * 3600) + (parts[1] * 60) + parts[2];
+            }
+            return 0;
+        }
+
+        // 3. Process Text - Normal Raw Text Processing
+        function processText() {
+            let rawText = document.getElementById('inputText').value;
+            if(!rawText) return;
+
+            let lines = rawText.split('\n');
+            let firstLine = lines[0].trim();
+            let videoId = extractVideoID(firstLine);
+            let textToProcess = rawText;
+
+            // Handle YouTube Link
+            if (videoId) {
+                if (!player) {
+                    player = new YT.Player('player', {
+                        height: '450',
+                        width: '100%', 
+                        videoId: videoId,
+                    });
+                } else {
+                    player.loadVideoById(videoId);
+                }
+                lines.shift(); 
+                textToProcess = lines.join('\n'); // Baki ka text waise hi jod do
+            }
+
+            // Split text by retaining the "======" parts exactly as they are
+            let chunks = textToProcess.split(/(={5,})/);
+            let processedHTML = "";
+
+            chunks.forEach(chunk => {
+                if (chunk.match(/={5,}/)) {
+                    // Agar yeh ====== wali line hai toh normal text ki tarah print karo
+                    processedHTML += chunk;
+                } else {
+                    // Agar yeh text block hai, check for time
+                    let timeRegex = /\b(\d{1,2}:\d{2}(?::\d{2})?)\b/g;
+                    let matches = [...chunk.matchAll(timeRegex)];
+                    
+                    // Times ko sirf visual blue color do
+                    let highlightedChunk = chunk.replace(timeRegex, match => `<span class="timestamp-link">${match}</span>`);
+
+                    if (matches.length > 0 && chunk.trim().length > 0) {
+                        let start = matches[0][0];
+                        let end = matches.length > 1 ? matches[1][0] : '';
+                        
+                        // Poore text area ko ek span tag me wrap karo aur onclick lagao. (HTML layout nahi hilega)
+                        processedHTML += `<span class="clickable-block" onclick="seekVideo('${start}', '${end}')">${highlightedChunk}</span>`;
+                    } else {
+                        // Agar block me time nahi hai toh waise hi print kardo
+                        processedHTML += highlightedChunk;
+                    }
+                }
+            });
+
+            document.getElementById('outputArea').innerHTML = processedHTML;
+        }
+
+        // 4. Seek Video with Auto-Pause Logic
+        function seekVideo(timeString, endTimeString) {
+            let startSeconds = timeToSeconds(timeString);
+            let endSeconds = timeToSeconds(endTimeString);
+
+            if (stopTimer) {
+                clearInterval(stopTimer);
+                stopTimer = null;
+            }
+
+            if (player && typeof player.seekTo === 'function') {
+                player.seekTo(startSeconds, true);
+                player.playVideo();
+
+                if (endSeconds && endSeconds > startSeconds) {
+                    stopTimer = setInterval(function() {
+                        if (player && typeof player.getCurrentTime === 'function') {
+                            let currentTime = player.getCurrentTime();
+                            if (currentTime >= endSeconds) {
+                                player.pauseVideo();
+                                clearInterval(stopTimer);
+                                stopTimer = null;
+                            }
+                        }
+                    }, 250); 
+                }
+            }
+        }
+
+        // 5. Edit Modal
+        function openEditWindow() {
+            document.getElementById('modalTextArea').value = document.getElementById('inputText').value;
+            document.getElementById('editModal').style.display = 'block';
+        }
+
+        function closeEditWindow() {
+            document.getElementById('editModal').style.display = 'none';
+        }
+
+        function saveEdit() {
+            let newText = document.getElementById('modalTextArea').value;
+            document.getElementById('inputText').value = newText;
+            processText();
+            closeEditWindow();
+        }
+
+        // 6. Copy To Clipboard
+        function copyToClipboard() {
+            let textToCopy = document.getElementById('inputText').value;
+            
+            if (!textToCopy) {
+                alert("Nothing to copy!");
+                return;
+            }
+
+            navigator.clipboard.writeText(textToCopy).then(function() {
+                alert("Copied to clipboard!");
+            }).catch(function(err) {
+                alert("Error copying text: " + err);
+            });
+        }
+    </script>
+</body>
+</html>
